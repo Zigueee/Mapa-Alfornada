@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mapa da Guilda — Alfornada</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { height: 100%; margin: 0; background: #1e1c1a; font-family: system-ui, sans-serif; }
+    .painel {
+      position: fixed; top: 12px; right: 12px; z-index: 1000;
+      width: 300px; max-height: 85vh; overflow: auto;
+      background: #171717; color: #f3f3f3; padding: 14px; border-radius: 10px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.45);
+    }
+    .painel input, .painel select, .painel textarea, .painel button {
+      width: 100%; box-sizing: border-box; margin-top: 6px; padding: 7px; border-radius: 6px; border: 1px solid #333;
+      background: #222; color: #fff;
+    }
+    .painel button { cursor: pointer; background: #3b6e52; border: none; font-weight: 600; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <div class="painel">
+    <strong>Guilda de Alfornada</strong>
+    <div id="auth-box">
+      <input id="email" type="email" placeholder="Seu e-mail (GM)" />
+      <input id="password" type="password" placeholder="Senha" />
+      <button id="btn-login">Entrar como GM</button>
+    </div>
+    <div id="gm-box" class="hidden">
+      <small>Modo GM ativo — clique no mapa para pegar X,Y</small>
+      <input id="titulo" placeholder="Título da missão" />
+      <input id="reino" placeholder="Reino (ex.: Clavel)" />
+      <select id="status">
+        <option value="open">Aberta</option>
+        <option value="done">Concluída</option>
+        <option value="rumor">Rumor</option>
+      </select>
+      <input id="x" type="number" step="any" placeholder="X" />
+      <input id="y" type="number" step="any" placeholder="Y" />
+      <textarea id="resumo" rows="3" placeholder="Resumo / recompensa"></textarea>
+      <button id="btn-salvar">Salvar missão</button>
+      <button id="btn-sair" style="background:#444;">Sair</button>
+    </div>
+    <hr style="border-color:#2c2c2c; margin:12px 0;" />
+    <div id="lista"></div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script type="module">
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+    const SUPABASE_URL = 'COLE_SUA_URL_AQUI';
+    const SUPABASE_ANON_KEY = 'COLE_SUA_ANON_KEY_AQUI';
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const map = L.map('map', { crs: L.CRS.Simple, minZoom: -1.5, maxZoom: 2 });
+    const img = new Image();
+    img.src = './MapaAlfornada.jpeg';
+    img.onload = () => {
+      const bounds = [[0, 0], [img.naturalHeight, img.naturalWidth]];
+      L.imageOverlay('./MapaAlfornada.jpeg', bounds).addTo(map);
+      map.fitBounds(bounds);
+      carregarMissoes();
+    };
+
+    const layerGrupo = L.layerGroup().addTo(map);
+    let isGM = false;
+
+    map.on('click', (e) => {
+      if (!isGM) return;
+      document.getElementById('y').value = e.latlng.lat.toFixed(1);
+      document.getElementById('x').value = e.latlng.lng.toFixed(1);
+    });
+
+    async function carregarMissoes() {
+      layerGrupo.clearLayers();
+      const { data, error } = await supabase.from('missions').select('*').order('created_at', { ascending: false });
+      const lista = document.getElementById('lista');
+      lista.innerHTML = '';
+      if (error || !data) return;
+
+      const rotaCoords = [];
+      data.forEach((m) => {
+        const cor = m.status === 'done' ? '#2ecc71' : m.status === 'open' ? '#f1c40f' : '#9b59b6';
+        const marker = L.circleMarker([m.y, m.x], { radius: 8, color: '#111', weight: 2, fillColor: cor, fillOpacity: 0.95 })
+          .bindPopup(`<b>${m.title}</b><br><small>${m.region} · ${m.status}</small><p>${m.summary || ''}</p>`)
+          .addTo(layerGrupo);
+        if (m.status === 'done') rotaCoords.push([m.y, m.x]);
+
+        const item = document.createElement('div');
+        item.style.marginBottom = '8px';
+        item.innerHTML = `<a href="#" style="color:#8ab4f8;">${m.title}</a> <small>(${m.region})</small>`;
+        item.querySelector('a').onclick = (ev) => { ev.preventDefault(); map.setView([m.y, m.x], 0); marker.openPopup(); };
+        lista.appendChild(item);
+      });
+      if (rotaCoords.length > 1) L.polyline(rotaCoords, { color: '#fff', dashArray: '6 6', weight: 2 }).addTo(layerGrupo);
+    }
+
+    function atualizarUI(user) {
+      isGM = !!user;
+      document.getElementById('auth-box').classList.toggle('hidden', isGM);
+      document.getElementById('gm-box').classList.toggle('hidden', !isGM);
+    }
+
+    document.getElementById('btn-login').onclick = async () => {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) return alert(error.message);
+      atualizarUI(data.user);
+    };
+
+    document.getElementById('btn-sair').onclick = async () => { await supabase.auth.signOut(); atualizarUI(null); };
+
+    document.getElementById('btn-salvar').onclick = async () => {
+      const payload = {
+        title: document.getElementById('titulo').value.trim(),
+        region: document.getElementById('reino').value.trim(),
+        status: document.getElementById('status').value,
+        x: parseFloat(document.getElementById('x').value),
+        y: parseFloat(document.getElementById('y').value),
+        summary: document.getElementById('resumo').value.trim()
+      };
+      const { error } = await supabase.from('missions').insert(payload);
+      if (error) return alert(error.message);
+      carregarMissoes();
+    };
+
+    const { data: { session } } = await supabase.auth.getSession();
+    atualizarUI(session?.user);
+  </script>
+</body>
+</html>
